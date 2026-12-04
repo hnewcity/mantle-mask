@@ -344,6 +344,54 @@ func TestUnstoredResponsesSkipAffinity(t *testing.T) {
 	read(t, f.request("POST", "/v1/responses", f.token, `{"model":"m","input":"hi","store":"no"}`, nil), 400)
 }
 
+func TestForeignReasoningIsDroppedAndResent(t *testing.T) {
+	f := setup(t)
+	var calls atomic.Int64
+	var resent []byte
+	u := upstream(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		if bytes.Contains(body, []byte(`"reasoning"`)) {
+			gateway.Error(w, 400, "invalid_request_error", "encrypted reasoning was created for a different account or provider")
+			return
+		}
+		resent = body
+		gateway.JSON(w, 200, map[string]string{"id": "resp_resent", "object": "response"})
+	})
+	f.add("one", u.URL+"/v1", "secret", 1, nil)
+	input := `{"model":"m","store":false,"include":["reasoning.encrypted_content"],"input":[` +
+		`{"type":"message","role":"user","content":"first"},` +
+		`{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"old-account"},` +
+		`{"type":"message","role":"assistant","content":"answer"},` +
+		`{"type":"message","role":"user","content":"second"}]}`
+	resp := f.request("POST", "/v1/responses", f.token, input, nil)
+	read(t, resp, 200)
+	if calls.Load() != 2 || resp.Header.Get("X-Mantle-Reasoning-Dropped") != "true" {
+		t.Fatalf("calls %d, header %q", calls.Load(), resp.Header.Get("X-Mantle-Reasoning-Dropped"))
+	}
+	var got struct {
+		Include []string `json:"include"`
+		Input   []struct {
+			Type    string `json:"type"`
+			Content string `json:"content"`
+		} `json:"input"`
+	}
+	if err := json.Unmarshal(resent, &got); err != nil {
+		t.Fatalf("invalid resent body %s", resent)
+	}
+	if len(got.Input) != 3 || got.Input[0].Content != "first" || got.Input[2].Content != "second" || len(got.Include) != 1 {
+		t.Fatalf("history not preserved: %s", resent)
+	}
+
+	// With no reasoning item to drop, or on another endpoint, the error passes through once.
+	calls.Store(0)
+	read(t, f.request("POST", "/v1/responses", f.token, `{"model":"m","input":"reasoning"}`, nil), 400)
+	read(t, f.request("POST", "/v1/chat/completions", f.token, `{"model":"m","messages":[{"role":"user","content":"reasoning"}]}`, nil), 400)
+	if calls.Load() != 2 {
+		t.Fatalf("unexpected resend: %d calls", calls.Load())
+	}
+}
+
 func TestNoFailoverForValidationOrPinnedRequest(t *testing.T) {
 	f := setup(t)
 	var status atomic.Int64

@@ -95,6 +95,39 @@ func (o requestObject) with(key string, value []byte) []byte {
 	return append(out, '}')
 }
 
+// withoutReasoning drops reasoning items from a Responses input array. Their
+// encrypted_content is bound to the account that produced it, so a history
+// that moved to another account can only be resent without them.
+func withoutReasoning(fields requestObject) ([]byte, bool) {
+	raw, ok := fields.get("input")
+	if !ok || len(raw) == 0 || raw[0] != '[' {
+		return nil, false
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(raw, &items) != nil {
+		return nil, false
+	}
+	kept, removed := make([]byte, 0, len(raw)), false
+	kept = append(kept, '[')
+	for _, item := range items {
+		var head struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(item, &head) == nil && head.Type == "reasoning" {
+			removed = true
+			continue
+		}
+		if len(kept) > 1 {
+			kept = append(kept, ',')
+		}
+		kept = append(kept, item...)
+	}
+	if !removed {
+		return nil, false
+	}
+	return fields.with("input", append(kept, ']')), true
+}
+
 func skipSpace(b []byte, i int) int {
 	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
 		i++

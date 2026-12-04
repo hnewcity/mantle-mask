@@ -31,6 +31,14 @@ func retryable(status int) bool {
 	return status == 429 || status == 502 || status == 503 || status == 504
 }
 
+// foreignReasoning reports an upstream rejection of encrypted reasoning that
+// another account or provider produced, e.g. after an upstream key rotation.
+func foreignReasoning(body []byte) bool {
+	text := strings.ToLower(string(body))
+	return strings.Contains(text, "encrypted") && (strings.Contains(text, "different account") ||
+		strings.Contains(text, "could not be verified") || strings.Contains(text, "could not be decrypted"))
+}
+
 func (g *Gateway) provider(ctx context.Context, u config.Upstream) (aws.CredentialsProvider, error) {
 	key := config.Hash(u.ID + u.Region + u.Profile + u.Secret)
 	g.credentialMu.Lock()

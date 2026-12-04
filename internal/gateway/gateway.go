@@ -348,7 +348,8 @@ func (g *Gateway) ProxyWithState(w http.ResponseWriter, r *http.Request, princip
 	lastStatus := 503
 	lastHeaders := http.Header{}
 	lastCode := "no_available_upstream"
-	for attempt := 0; attempt <= st.Settings.MaxRetries; attempt++ {
+	reasoningDropped := 0
+	for attempt := 0; attempt <= st.Settings.MaxRetries+reasoningDropped; attempt++ {
 		u, ok := g.runtime.choose(st.Upstreams, model, tried, pinned)
 		if !ok {
 			break
@@ -399,6 +400,19 @@ func (g *Gateway) ProxyWithState(w http.ResponseWriter, r *http.Request, princip
 			raw, _ := boundedRead(resp.Body, 1<<20, resp.ContentLength)
 			_ = resp.Body.Close()
 			lastBody = g.redactError(raw, u)
+			if resp.StatusCode == 400 && reasoningDropped == 0 && r.Method == http.MethodPost && path == "/responses" && foreignReasoning(raw) {
+				if rewritten, ok := withoutReasoning(fields); ok {
+					// Resend the rest of the history once, on any upstream,
+					// without consuming a failover retry.
+					reasoningDropped = 1
+					body = rewritten
+					fields, _ = indexObject(body)
+					delete(tried, u.ID)
+					w.Header().Set("X-Mantle-Reasoning-Dropped", "true")
+					slog.Warn("resending responses input without foreign reasoning items", "request_id", log.ID, "upstream", u.ID)
+					continue
+				}
+			}
 			if retryable(resp.StatusCode) && pinned == "" {
 				continue
 			}

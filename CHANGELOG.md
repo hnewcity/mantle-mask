@@ -1,5 +1,11 @@
 # 更新记录
 
+## 0.4.6 — 2026-12-04
+
+- 修复轮换上游 Key 或切换 AWS 账号后，Codex 等客户端继续原对话时报 `encrypted reasoning was created for a different account or provider`：上游以 400 拒绝其他账号生成的加密推理内容时，网关去掉 `input` 中的 `reasoning` 项，保留其余历史，自动重发一次，对话可继续。
+- 重发只在 `POST /v1/responses` 触发，每个请求最多一次，不占用故障切换重试次数；响应带 `X-Mantle-Reasoning-Dropped: true`。重发的这一轮模型看不到之前的推理过程，消息与工具调用历史不受影响。
+- 上游先返回 200 再在 SSE 流中报告该错误时，网关已开始转发，无法重发。
+
 ## 0.4.5 — 2026-11-14
 
 - 修复 Codex 报 `stream disconnected before completion: stream closed before response.completed`：带 `store:false` 的 Responses 请求不再写入响应路由记录。此前路由记录达到 10 万条上限后，所有 Responses 流都会在第一个事件处以 `response_observation_failed` 中断。
